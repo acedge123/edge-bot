@@ -2,7 +2,7 @@
 name: youtrack-via-repo-c
 description: |
   Hosted-friendly YouTrack actions via Repo C internal-execute (no direct YouTrack token).
-  Use this skill for YouTrack writes from Railway/Slack: create issues, apply command updates (assignee/state/sprint), etc.
+  Use for YouTrack issues and commands from Railway/Slack, or to report logged hours by author, project, client, and issue.
 metadata: {"clawdbot":{"requires":{"env":["CIA_URL","EXECUTOR_SECRET"]}}}
 ---
 
@@ -60,6 +60,47 @@ node workspace/scripts/youtrack-via-repo-c.mjs commands.apply \
   --query "Sprint {Sprint 155}" \
   --tenant-id leadscore
 ```
+
+### Report logged time
+
+Use `reports.timeSummary` for totals by author, project, and issue. Pass the
+project short name and inclusive work dates in `YYYY-MM-DD` form. Omit the author
+filter for all people. Use `--author <login>` for one person. Resolve relative
+dates such as “last month” against the requester's local calendar.
+
+```bash
+node workspace/scripts/youtrack-via-repo-c.mjs reports.timeSummary \
+  --project EXAMPLE --startDate 2026-01-01 --endDate 2026-01-31 \
+  --tenant-id "$DEFAULT_TENANT_ID"
+```
+
+For a billing breakdown, cross-tab by client and author from the raw entries.
+Use the Mac workspace wrapper at `/Users/rastakit/tga-workspace/tools/youtrack-via-repo-c.js`
+with the same action arguments when working locally through the shared bridge.
+
+```bash
+node workspace/scripts/youtrack-via-repo-c.mjs workItems.list \
+  --project EXAMPLE --startDate 2026-01-01 --endDate 2026-01-31 \
+  --top 100 --skip 0 \
+  --fields 'id,date,duration(minutes),author(id,login,fullName),issue(idReadable,project(shortName)),type(name)' \
+  --tenant-id "$DEFAULT_TENANT_ID"
+```
+
+- For billing periods, use the project-scoped global work-item list. The
+  issue-scoped route does not forward date or author filters. Advance `skip`
+  by the number of entries returned and continue until the endpoint returns
+  an empty page. Verify project and work-date boundaries and check for
+  duplicate work-item IDs. The summary's default cap is 1,000 entries and
+  reaching its cap does not establish completeness.
+- Group by the work item's author ID or login and include the person's display
+  name. Add integer minutes and convert to hours after aggregation. Reconcile
+  entry counts and minutes with the summary when it covers the same data.
+- Attribute each project to its confirmed client. For a shared project, use an
+  approved issue-level client field or mapping and flag unmapped entries.
+  Preserve issue keys for audit and flag missing work types when relevant.
+  Report logged hours and apply the client's approved billable-time rules
+  before stating invoice hours. Keep individual work-item notes out of
+  client-facing summaries unless requested and authorized.
 
 ## Notes on “add to board”
 
