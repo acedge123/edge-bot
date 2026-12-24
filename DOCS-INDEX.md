@@ -34,6 +34,8 @@ For cross-repo ACP architecture, use the canonical docs in Repo A:
 
 These files should describe `edge-bot` behavior only:
 
+- [docs/FELLOWSHIP_GOOGLE_REVIEW_WORKER.md](./docs/FELLOWSHIP_GOOGLE_REVIEW_WORKER.md) — isolated Google PR review worker, Skydive setup and Eldric handoff
+
 - [deploy/README.md](./deploy/README.md)
 - [docs/JOBS_AND_WAKE_REFERENCE.md](./docs/JOBS_AND_WAKE_REFERENCE.md)
 - [docs/AGENT_VAULT.md](./docs/AGENT_VAULT.md)
