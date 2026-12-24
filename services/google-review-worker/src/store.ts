@@ -25,12 +25,14 @@ export class Store {
   jobs(): Job[] { return (this.db.prepare('SELECT data FROM jobs ORDER BY rowid').all() as { data: string }[]).map(r => JSON.parse(r.data) as Job); }
   inState(state: State): Job[] { return (this.db.prepare("SELECT data FROM jobs WHERE json_extract(data,'$.state')=? ORDER BY rowid").all(state) as { data: string }[]).map(r => JSON.parse(r.data) as Job); }
   outbox(after?: string): Job[] {
-    const cursor = after ? this.db.prepare('SELECT rowid FROM jobs WHERE id=?').get(after) : undefined;
+    const cursor = after
+      ? this.db.prepare('SELECT rowid FROM jobs WHERE id=?').get(after) as { rowid: number } | undefined
+      : undefined;
     if (after && !cursor) throw new Fault('INVALID_OUTBOX_CURSOR');
     return (this.db.prepare(`SELECT data FROM jobs WHERE rowid > ?
       AND json_extract(data,'$.state')='completed'
       AND COALESCE(json_extract(data,'$.receipt.notification'),'pending') != 'dispatched'
-      ORDER BY rowid LIMIT 20`).all(Number(cursor?.rowid ?? 0)) as { data: string }[]).map(row => JSON.parse(row.data) as Job);
+      ORDER BY rowid LIMIT 20`).all(cursor?.rowid ?? 0) as { data: string }[]).map(row => JSON.parse(row.data) as Job);
   }
   get(id: string): Job {
     const row = this.db.prepare('SELECT data FROM jobs WHERE id=?').get(id) as { data: string } | undefined;

@@ -2,10 +2,9 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
-import { Fault, validReviewRef, type Packet } from './contracts.js';
+import { Fault, harnessRepository, validReviewRef, type Packet } from './contracts.js';
 
 const exec = promisify(execFile);
-export const harnessRepository = 'fellowship-local/harness';
 const sha = /^[a-f0-9]{40}$/;
 
 async function git(dir: string, ...args: string[]): Promise<string> {

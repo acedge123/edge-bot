@@ -119,6 +119,14 @@ for (const source of ['PR', 'Lovable branch', 'local harness']) {
     }
     const captured = JSON.parse(await readFile(capture, 'utf8'));
     assert.equal(captured.headSha, p.headSha); assert.match(captured.ciEvidence, p.ref ? /TypeScript/ : /unit/);
+    if (p.ref) {
+      await assert.rejects(h.client.call('/v1/reviews', {
+        ...captured, ref: source === 'local harness' ? 'refs/heads/main' : 'refs/fellowship-review/TGEBOT-19',
+      }), /REVIEW_API_HTTP_400/);
+      if (source === 'local harness') await assert.rejects(h.client.call('/v1/reviews', {
+        ...captured, pr: 1, ref: undefined,
+      }), /REVIEW_API_HTTP_400/);
+    }
     const submitted = JSON.parse((await run('submit', capture)).stdout) as { id: string; duplicate: boolean };
     assert.equal(submitted.duplicate, false);
     await h.worker.tick(); assert.equal(googleCalls, 1);

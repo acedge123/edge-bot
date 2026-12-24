@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+export const harnessRepository = 'fellowship-local/harness';
 export const PROMPT_VERSION = 'fellowship-review-v1';
 export class Fault extends Error {
   constructor(public readonly code: string, public readonly status = 400) { super(code); }
@@ -79,7 +80,11 @@ export function parsePacket(value: unknown, allowed: string[], maxBytes: number,
   if (new Set(files.map(f => f.path)).size !== files.length) throw new Fault('DUPLICATE_PATH');
   const pr = integer(v.pr, 0, 1e9);
   const ref = v.ref === undefined ? undefined : text(v.ref, 210);
-  if (pr === 0 ? !ref || !validReviewRef(ref) : ref !== undefined) throw new Fault('INVALID_CANDIDATE_SOURCE');
+  const refPrefix = repository === harnessRepository ? 'refs/fellowship-review/' : 'refs/heads/';
+  const validSource = pr === 0
+    ? ref && validReviewRef(ref) && ref.startsWith(refPrefix)
+    : ref === undefined && repository !== harnessRepository;
+  if (!validSource) throw new Fault('INVALID_CANDIDATE_SOURCE');
   const baseSha = sha(v.baseSha), headSha = sha(v.headSha);
   if (pr === 0 && baseSha === headSha) throw new Fault('EMPTY_CANDIDATE');
   return {

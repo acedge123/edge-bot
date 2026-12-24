@@ -3,9 +3,9 @@ import { promisify } from 'node:util';
 import { readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Fault, parsePacket, type Job, type Packet } from './contracts.js';
+import { Fault, harnessRepository, parsePacket, type Job, type Packet } from './contracts.js';
 import { boundedJson } from './google.js';
-import { buildRevisionPacket, harnessRepository, revisionHead } from './revision.js';
+import { buildRevisionPacket, revisionHead } from './revision.js';
 import { deliverReview, type Comment, type ReviewApi, type Tracker } from './handoff.js';
 
 const exec = promisify(execFile);
