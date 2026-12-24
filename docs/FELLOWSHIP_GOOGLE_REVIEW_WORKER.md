@@ -2,9 +2,10 @@
 
 Tracking: [TGEBOT-19](https://youtrack.thegig.agency/issue/TGEBOT-19).
 Source: `acedge123/edge-bot`, `services/google-review-worker/`.
-Starting base: `ae42601` on `main`. Delivery: separate `codex/google-review-worker` PR;
-Alan owns merge and production promotion. Nothing in this change provisions a
-Railway service, changes credentials, enables a listener, or alters OpenClaw.
+Starting base: `ae42601` on `main`. Implementation PR 25 was merged and Alan
+subsequently authorized deployment. The dedicated service is now deployed with
+reviews disabled; see [actual runtime settings](../deploy/GOOGLE_REVIEW_RUNTIME.md).
+The implementation does not enable a listener or alter OpenClaw.
 
 ## Architecture and ownership
 
@@ -50,19 +51,22 @@ Google's [Argon guide](https://docs.cloud.google.com/gemini/platform/models/guid
 documents `gemini-4-argon` through GenerateContent and ADC or supported API-key
 authentication. There is no model fallback or provider substitution here.
 
-After Alan approves the PR and service creation:
+For setup or future recreation (current deployment is already provisioned):
 
 1. Add a **new** Railway service, suggested name `fellowship-google-review`, in
    `balanced-wisdom`. Keep `edge-bot` and the existing webhook/queue service intact.
-2. Use repo `acedge123/edge-bot`, approved commit; Root Directory
-   `/services/google-review-worker`; Railway Config File
-   `/services/google-review-worker/railway.json`. Docker context is that root;
-   Dockerfile path is `Dockerfile`. Verify these in the build log before promotion.
+2. Use repo `acedge123/edge-bot`, approved commit. New Railway services reject
+   legacy Config as Code, so apply build/deploy settings directly instead of
+   selecting `railway.json`. The current CLI deployment uploads the standalone
+   service contents with root `/` and Dockerfile `Dockerfile`; see the runtime
+   record. If later connecting GitHub directly, use the monorepo service directory
+   and verify the actual Docker context in the build log before promotion.
 3. Use **one replica**, disable service sleep/serverless mode, and attach a new
    dedicated persistent volume at `/data`. A 5 GB initial volume leaves room for
    retained packets/results; measure actual growth. Do not mount Edge Bot's volume.
-   Verify the non-root image can write the mounted directory (uid 1000). Do not
-   solve a permissions failure by broadly exposing the volume.
+   Verify the non-root application can write the mounted directory (uid 1000).
+   Railway's root-owned volume requires the narrowly scoped ownership/drop-user
+   startup command documented in the runtime record. Do not broadly expose the volume.
 4. Start with `REVIEW_ENABLED=false`. Health check `/healthz` (360-second startup
    allowance for recovery of a crashed owner's lease); port supplied by
    Railway (default 8080). Prefer private networking. A public endpoint, if needed
