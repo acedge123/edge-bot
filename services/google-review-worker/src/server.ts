@@ -43,8 +43,10 @@ export function serverFor(store: Store, worker: Worker, config: Config) {
         worker.interruptSuperseded();
         return reply(duplicate ? 200 : 202, { job: publicJob(job), duplicate });
       }
-      if (req.method === 'GET' && req.url === '/v1/outbox') {
-        return reply(200, { jobs: store.outbox().map(j => ({ id: j.id, ticket: j.ticket, headSha: j.headSha, state: j.state })) });
+      const outbox = /^\/v1\/outbox(?:\?after=([a-f0-9-]{36}))?$/.exec(req.url ?? '');
+      if (req.method === 'GET' && outbox) {
+        const jobs = store.outbox(outbox[1]);
+        return reply(200, { jobs: jobs.map(j => ({ id: j.id, ticket: j.ticket, headSha: j.headSha, state: j.state })), next: jobs.length === 20 ? jobs.at(-1)?.id : null });
       }
       const route = /^\/v1\/reviews\/([a-f0-9-]{36})(?:\/(cancel|delivery-claim|delivery-step|receipt))?$/.exec(req.url ?? '');
       if (!route?.[1]) throw new Fault('NOT_FOUND', 404);

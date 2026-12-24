@@ -14,7 +14,7 @@ repository, Google adapter, HTTP admission and coordinator-side delivery.
 
 ```text
 Fellowship / existing trusted PR queue coordinator
-  → capture GitHub PR base/head, complete patches, CI evidence, acceptance/context
+  → capture the candidate base/head, complete patches, CI evidence, and acceptance/context
   → submit redacted packet to the dedicated Railway review service
   → SQLite job + spend reservation on its own persistent volume
   → Google Cloud GenerateContent (one bounded request, no tools)
@@ -148,7 +148,7 @@ include the applicable repository instructions and relevant surrounding code in
 the reviewed context file. Google cannot fetch missing context. Secret scanning
 is a tripwire, not a complete detector; the trusted coordinator owns redaction.
 
-`watch` drains up to 20 results each pass, every 30 seconds. It is not enabled by
+`watch` walks the durable outbox in pages of 20 every 30 seconds. It is not enabled by
 this change. With a local Eldric session, dispatch waits while the Mac is offline;
 Google results remain durable in Railway. Hosted Google execution alone does not
 make Eldric's local session available while asleep. For an entirely hosted QA
@@ -177,7 +177,7 @@ Packet fields: `repository`, `pr`, `ticket`, full `baseSha`, full `headSha`,
 to an added line; pure deletion/binary changes need separate Eldric review. No
 finding is a release approval. Tests are supplied evidence, never model execution.
 
-Identity: repo + PR + base/head + configured model + prompt version. Reusing an
+Identity: repository + PR or exact ref + base/head + configured model + prompt version. Reusing an
 identity with changed packet contents is a conflict, not a new charge. There is
 no force-rerun endpoint. Newer candidates supersede older results; out-of-order
 older candidates are rejected. Jobs queued for over 24 hours expire. Google HTTP
@@ -250,3 +250,56 @@ jobs and undelivered results. This PR does not provision those external alerts.
 Rollback: disable new submissions/queue hook, set `REVIEW_ENABLED=false`, stop the
 delivery bridge and preserve the volume/evidence. In-flight requests may already
 be billed; do not replay them during rollback.
+
+## Fellowship changes without a pull request
+
+Keep the existing PR flow for projects that use PRs. For a Lovable-controlled
+repository, take the exact synced GitHub branch at handoff and compare its head
+to the last reviewed base recorded on the ticket. Fetch the objects into a
+verified local checkout first. Gandalf verifies the repository, branch, ticket,
+scope and evidence before preparing or submitting the packet. Review the packet
+for sensitive content before the submit step. Preserve the saved packet for
+retries of this same candidate.
+
+```sh
+npm run client -- revision-packet OWNER/REPO refs/heads/main BASE_SHA TICKET /absolute/checkout criteria.txt evidence.txt packet.json
+npm run client -- submit packet.json
+```
+
+For Mom Walk, the review of Lovable's `main` can inform the separate production
+promotion. Keep the production branch and promotion workflow under their
+existing controls. Where a deployment follows the same branch as Lovable, send
+the review as advisory and record the deployed revision. The Google workflow
+has no deployment control.
+
+For local harness changes, create base and candidate commits from only the
+reviewable tracked artifacts in a dedicated private Git checkout with no remote.
+Keep credentials, logs, databases, run workspaces, and user data out of that
+checkout. Set `REVIEW_HARNESS_GIT_DIR` to its absolute path and register the
+candidate with `git update-ref refs/fellowship-review/TICKET HEAD_SHA`. Use
+`fellowship-local/harness` in the command above with that ref and checkout.
+The worker identity includes the exact base and head. The coordinator checks
+the current ref before submission and again before the ticket and Eldric
+handoffs. Moving a ref requires a new review.
+
+### Registered scopes and automatic result delivery
+
+Keep `REVIEW_ALLOWED_REPOSITORIES` as an exact set of verified GitHub identities,
+plus the explicit local harness identity. The current Fellowship rollout covers
+`the-gig-agency/mom-walk-connect`, `the-gig-agency/ambassador-hub`,
+`the-gig-agency/brand-connect-hub`, `the-gig-agency/the-mom-walk-flutter`,
+`the-gig-agency/echelon-control`, `acedge123/lead-scoring-documentation`,
+`the-gig-agency/gandalf-small-business-pilot`, `acedge123/edge-bot`, and
+`fellowship-local/harness`. Keep the provider budget and source handling controls
+in place when updating the list.
+
+Set `REVIEW_ELDRIC_ROUTES` to a private local JSON mapping of verified ticket
+IDs or lower-case repository identities to their active Fellowship session.
+A ticket-specific route takes precedence. An absent or inactive session leaves
+the review in the durable outbox. Register the active session at handoff and
+keep the mapping outside customer repositories. Run `watch-once` from a
+persistent local timer or `watch` under a process supervisor to drain the
+outbox. A successful run posts and reads back the YouTrack comment before
+notifying Eldric. The outbox retains results while the Fellowship desktop is
+offline. After uncertain write or delivery errors, use the existing receipt
+recovery procedure.

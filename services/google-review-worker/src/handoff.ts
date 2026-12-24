@@ -11,17 +11,20 @@ export interface Tracker {
   add(ticket: string, text: string): Promise<void>;
 }
 export interface Candidate { baseSha: string; headSha: string }
-export type CandidateReader = (repository: string, pr: number) => Promise<Candidate>;
+export type CandidateReader = (repository: string, pr: number, ref?: string, baseSha?: string) => Promise<Candidate>;
 export type Notifier = (ticket: string, id: string, headSha: string) => Promise<void>;
 const escaped = (s: string): string => s.replace(/@/g, '@\u200b').replace(/[<>]/g, '').replace(/`/g, "'");
 export const markerFor = (job: Job) => `[google-review:${job.id}:${job.headSha}]`;
 export function commentFor(job: Job): string {
   if (!job.result) throw new Fault('NO_RESULT');
   const r = job.result;
+  const source = job.ref
+    ? `Repository: ${job.repository} | Ref: ${job.ref}`
+    : `PR: https://github.com/${job.repository}/pull/${job.pr}`;
   return [
     'Fellowship automation: Google second-opinion review — Eldric verification required.',
     markerFor(job),
-    `Ticket: ${job.ticket} | PR: https://github.com/${job.repository}/pull/${job.pr}`,
+    `Ticket: ${job.ticket} | ${source}`,
     `Candidate: ${job.headSha} | Base: ${job.baseSha}`,
     `Requested model: ${job.model} | Returned model: ${r.modelVersion} | Prompt: ${job.promptVersion}`,
     'Static analysis only. This is not an approval and no tests were executed by Google.',
@@ -35,7 +38,7 @@ export function commentFor(job: Job): string {
 export async function deliverReview(id: string, owner: string, api: ReviewApi, tracker: Tracker, candidate: CandidateReader, notify: Notifier): Promise<void> {
   await api.claim(id, owner);
   let job = await api.get(id);
-  const current = await candidate(job.repository, job.pr);
+  const current = await candidate(job.repository, job.pr, job.ref, job.baseSha);
   if (job.state !== 'completed' || current.headSha !== job.headSha || current.baseSha !== job.baseSha) throw new Fault('REVIEW_NOT_CURRENT', 409);
   if (job.receipt?.notification === 'dispatched') return;
   const marker = markerFor(job);
@@ -51,7 +54,7 @@ export async function deliverReview(id: string, owner: string, api: ReviewApi, t
   if (matches.length !== 1 || !comment) throw new Fault('COMMENT_READBACK_FAILED', 502);
   await api.receipt(id, owner, comment.id, 'pending');
   job = await api.get(id);
-  const latest = await candidate(job.repository, job.pr);
+  const latest = await candidate(job.repository, job.pr, job.ref, job.baseSha);
   if (job.state !== 'completed' || latest.headSha !== job.headSha || latest.baseSha !== job.baseSha) throw new Fault('REVIEW_NOT_CURRENT', 409);
   if (!await api.begin(id, owner, 'notification')) throw new Fault('NOTIFICATION_OUTCOME_REQUIRES_RECONCILIATION', 409);
   await notify(job.ticket, job.id, job.headSha);

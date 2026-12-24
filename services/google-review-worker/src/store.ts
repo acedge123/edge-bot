@@ -24,7 +24,16 @@ export class Store {
   private save(job: Job): void { this.db.prepare('UPDATE jobs SET data=? WHERE id=?').run(JSON.stringify(job), job.id); }
   jobs(): Job[] { return (this.db.prepare('SELECT data FROM jobs ORDER BY rowid').all() as { data: string }[]).map(r => JSON.parse(r.data) as Job); }
   inState(state: State): Job[] { return (this.db.prepare("SELECT data FROM jobs WHERE json_extract(data,'$.state')=? ORDER BY rowid").all(state) as { data: string }[]).map(r => JSON.parse(r.data) as Job); }
-  outbox(): Job[] { return (this.db.prepare("SELECT data FROM jobs WHERE json_extract(data,'$.state')='completed' AND COALESCE(json_extract(data,'$.receipt.notification'),'pending') != 'dispatched' ORDER BY rowid LIMIT 20").all() as { data: string }[]).map(r => JSON.parse(r.data) as Job); }
+  outbox(after?: string): Job[] {
+    const cursor = after
+      ? this.db.prepare('SELECT rowid FROM jobs WHERE id=?').get(after) as { rowid: number } | undefined
+      : undefined;
+    if (after && !cursor) throw new Fault('INVALID_OUTBOX_CURSOR');
+    return (this.db.prepare(`SELECT data FROM jobs WHERE rowid > ?
+      AND json_extract(data,'$.state')='completed'
+      AND COALESCE(json_extract(data,'$.receipt.notification'),'pending') != 'dispatched'
+      ORDER BY rowid LIMIT 20`).all(cursor?.rowid ?? 0) as { data: string }[]).map(row => JSON.parse(row.data) as Job);
+  }
   get(id: string): Job {
     const row = this.db.prepare('SELECT data FROM jobs WHERE id=?').get(id) as { data: string } | undefined;
     if (!row) throw new Fault('JOB_NOT_FOUND', 404);
@@ -56,13 +65,13 @@ export class Store {
         if (prior.packetHash !== hash(packet)) throw new Fault('CANDIDATE_PACKET_CHANGED', 409);
         return { job: prior, duplicate: true };
       }
-      const samePR = (this.db.prepare("SELECT data FROM jobs WHERE json_extract(data,'$.repository')=? AND json_extract(data,'$.pr')=?").all(packet.repository, packet.pr) as { data: string }[]).map(r => JSON.parse(r.data) as Job);
-      if (samePR.some(j => j.candidateAt >= packet.candidateAt && (j.headSha !== packet.headSha || j.baseSha !== packet.baseSha))) throw new Fault('STALE_CANDIDATE', 409);
+      const previous = (this.db.prepare("SELECT data FROM jobs WHERE json_extract(data,'$.repository')=? AND json_extract(data,'$.pr')=? AND COALESCE(json_extract(data,'$.ref'),'')=?").all(packet.repository, packet.pr, packet.ref ?? '') as { data: string }[]).map(r => JSON.parse(r.data) as Job);
+      if (previous.some(j => j.candidateAt >= packet.candidateAt && (j.headSha !== packet.headSha || j.baseSha !== packet.baseSha))) throw new Fault('STALE_CANDIDATE', 409);
       const counts = this.db.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(json_extract(data,'$.state') IN ('queued','running')),0) AS active FROM jobs").get() as { total: number; active: number };
       if (counts.total >= 10000 || counts.active >= maxQueue) throw new Fault('QUEUE_FULL', 503);
-      for (const job of samePR) if (job.state !== 'cancelled' && job.state !== 'superseded') this.finishInside(job, 'superseded', 'NEWER_CANDIDATE', now);
+      for (const job of previous) if (job.state !== 'cancelled' && job.state !== 'superseded') this.finishInside(job, 'superseded', 'NEWER_CANDIDATE', now);
       const job: Job = {
-        id: randomUUID(), identity: key, repository: packet.repository, pr: packet.pr, ticket: packet.ticket,
+        id: randomUUID(), identity: key, repository: packet.repository, pr: packet.pr, ...(packet.ref ? { ref: packet.ref } : {}), ticket: packet.ticket,
         baseSha: packet.baseSha, headSha: packet.headSha, candidateAt: packet.candidateAt, packetHash: hash(packet),
         model, promptVersion: PROMPT_VERSION, createdAt: now, updatedAt: now, state: 'queued', error: null,
         reservedUsd: 0, packet, result: null, receipt: null, deliveryAttempts: { comment: false, notification: false },
