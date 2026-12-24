@@ -1,0 +1,42 @@
+name: Google review worker
+on:
+  pull_request:
+    paths: ['services/google-review-worker/**', '.github/workflows/google-review-worker.yml']
+  push:
+    branches: ['main', 'codex/**']
+    paths: ['services/google-review-worker/**', '.github/workflows/google-review-worker.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/google-review-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.10.0'
+          cache: npm
+          cache-dependency-path: services/google-review-worker/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Build standalone service image
+        run: docker build -t google-review-worker:test .
+      - name: Verify non-root image boots with reviews disabled
+        run: |
+          docker run -d --name review-worker -p 127.0.0.1:18080:8080 \
+            -e REVIEW_ENABLED=false \
+            -e REVIEW_API_TOKEN=ci-fixture-token-with-at-least-32-characters \
+            -e REVIEW_ALLOWED_REPOSITORIES=example/app google-review-worker:test
+          trap 'docker rm -f review-worker' EXIT
+          for attempt in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:18080/healthz > /tmp/review-health.json; then
+              node -e 'const h=JSON.parse(require("fs").readFileSync("/tmp/review-health.json"));if(h.status!=="ok"||h.enabled!==false)process.exit(1)'
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs review-worker
+          exit 1
