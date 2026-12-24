@@ -3,8 +3,9 @@ import { promisify } from 'node:util';
 import { readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Fault, type Job, type Packet } from './contracts.js';
+import { Fault, parsePacket, type Job, type Packet } from './contracts.js';
 import { boundedJson } from './google.js';
+import { buildRevisionPacket, harnessRepository, revisionHead } from './revision.js';
 import { deliverReview, type Comment, type ReviewApi, type Tracker } from './handoff.js';
 
 const exec = promisify(execFile);
@@ -32,7 +33,11 @@ export async function ghJson(path: string): Promise<unknown> {
   const { stdout } = await exec('gh', ['api', path], { timeout: 20000, maxBuffer: 2_000_000 });
   return JSON.parse(stdout) as unknown;
 }
-async function current(repository: string, pr: number): Promise<{ baseSha: string; headSha: string }> {
+async function current(repository: string, pr: number, ref?: string, baseSha?: string): Promise<{ baseSha: string; headSha: string }> {
+  if (ref && baseSha) {
+    const headSha = await revisionHead(repository, ref, ghJson, process.env.REVIEW_HARNESS_GIT_DIR);
+    return { baseSha, headSha };
+  }
   const p = await ghJson(`repos/${repository}/pulls/${pr}`) as { state: string; base: { sha: string }; head: { sha: string } };
   if (p.state !== 'open') throw new Fault('PR_NOT_OPEN');
   return { baseSha: p.base.sha, headSha: p.head.sha };
@@ -83,36 +88,64 @@ async function main(): Promise<void> {
     const packet = await buildPacket(repo, Number(pr), ticket, criteria, context);
     await writeFile(output, JSON.stringify(packet, null, 2) + '\n', { mode: 0o600 }); return;
   }
+  if (action === 'revision-packet') {
+    const [repo, ref, base, ticket, worktree, criteria, evidence, output] = args;
+    if (!repo || !ref || !base || !ticket || !worktree || !criteria || !evidence || !output) throw new Fault('USE_revision-packet_REPO_REF_BASE_TICKET_WORKTREE_CRITERIA_EVIDENCE_OUTPUT');
+    const repository = repo.toLowerCase();
+    if (repository === harnessRepository && worktree !== env('REVIEW_HARNESS_GIT_DIR')) throw new Fault('HARNESS_WORKTREE_MISMATCH');
+    const head = await revisionHead(repository, ref, ghJson, process.env.REVIEW_HARNESS_GIT_DIR);
+    const packet = await buildRevisionPacket(repository, ref, base, head, ticket, worktree, criteria, evidence);
+    if (head !== await revisionHead(repository, ref, ghJson, process.env.REVIEW_HARNESS_GIT_DIR)) throw new Fault('REF_CHANGED_DURING_CAPTURE', 409);
+    await writeFile(output, JSON.stringify(packet), { mode: 0o600 }); return;
+  }
   const client = new Client(env('REVIEW_WORKER_URL'), env('REVIEW_API_TOKEN'));
   if (action === 'submit' && args[0]) {
-    const reply = await client.call('/v1/reviews', JSON.parse(await readFile(args[0], 'utf8')) as unknown);
+    const raw = JSON.parse(await readFile(args[0], 'utf8')) as Record<string, unknown>;
+    const repository = typeof raw?.repository === 'string' ? raw.repository.toLowerCase() : '';
+    const packet = parsePacket(raw, [repository], 160_000);
+    const exact = await current(packet.repository, packet.pr, packet.ref, packet.baseSha);
+    if (exact.headSha !== packet.headSha || exact.baseSha !== packet.baseSha) throw new Fault('CANDIDATE_MOVED', 409);
+    const reply = await client.call('/v1/reviews', packet);
     const job = reply.job as Job;
     console.log(JSON.stringify({ id: job.id, state: job.state, duplicate: reply.duplicate }));
   } else if (action === 'status' && args[0]) {
     const j = await client.get(args[0]); console.log(JSON.stringify({ id: j.id, state: j.state, error: j.error, receipt: j.receipt }));
   } else if (action === 'deliver' && args[0]) {
-    const session = env('REVIEW_FELLOWSHIP_SESSION');
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(session)) throw new Fault('INVALID_FELLOWSHIP_SESSION');
+    const job = await client.get(args[0]);
+    const routes = process.env.REVIEW_ELDRIC_ROUTES
+      ? JSON.parse(await readFile(env('REVIEW_ELDRIC_ROUTES'), 'utf8')) as Record<string, unknown>
+      : undefined;
+    const session = routes ? routes[job.ticket] ?? routes[job.repository] : env('REVIEW_FELLOWSHIP_SESSION');
+    if (typeof session !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(session)) throw new Fault('INVALID_FELLOWSHIP_SESSION');
+    await exec('fellowship', ['status', session], { timeout: 10000, maxBuffer: 10000 });
     await deliverReview(args[0], env('REVIEW_DELIVERY_OWNER'), client, new RepoCTracker(env('REVIEW_YOUTRACK_HELPER')), current,
       async (ticket, id, sha) => {
         await exec('fellowship', ['send', session, 'Eldric', `Google second-opinion review ${id} is recorded on https://youtrack.thegig.agency/issue/${ticket} for candidate ${sha}. Read the ticket, verify each finding and record acceptance/rejection with evidence for this exact SHA. This message grants no release authority.`], { timeout: 15000, maxBuffer: 10000 });
       });
     console.log(JSON.stringify({ id: args[0], delivery: 'dispatched' }));
-  } else if (action === 'watch') {
-    // Optional coordinator-side bridge, deliberately not started by the Google service.
-    // Only a bounded id is sent to a fresh deliver process; all durable state stays in the service.
-    for (;;) {
+  } else if (action === 'watch' || action === 'watch-once') {
+    // A failed handoff remains in the outbox while the other results are drained.
+    do {
       try {
-        const outbox = await client.call('/v1/outbox');
-        for (const job of outbox.jobs as Job[]) {
-          try {
-            await exec(process.execPath, [process.argv[1]!, 'deliver', job.id], { timeout: 90000, maxBuffer: 10000 });
-          } catch { console.error(JSON.stringify({ event: 'handoff_pending', jobId: job.id })); }
+        let after = '';
+        for (;;) {
+          const outbox = await client.call('/v1/outbox' + (after ? '?after=' + after : ''));
+          const jobs = outbox.jobs as Job[];
+          for (const job of jobs) {
+            try {
+              await exec(process.execPath, [process.argv[1]!, 'deliver', job.id], { timeout: 90000, maxBuffer: 10000 });
+            } catch { console.error(JSON.stringify({ event: 'handoff_pending', jobId: job.id })); }
+          }
+          if (!outbox.next || typeof outbox.next !== 'string') break;
+          after = outbox.next;
         }
-      } catch { console.error(JSON.stringify({ event: 'outbox_unavailable' })); }
-      await new Promise(resolve => setTimeout(resolve, 30000));
-    }
-  } else throw new Fault('USE_packet_submit_status_OR_deliver');
+      } catch {
+        if (action === 'watch-once') throw new Fault('OUTBOX_UNAVAILABLE');
+        console.error(JSON.stringify({ event: 'outbox_unavailable' }));
+      }
+      if (action === 'watch') await new Promise(resolve => setTimeout(resolve, 30000));
+    } while (action === 'watch');
+  } else throw new Fault('USE_packet_revision-packet_submit_status_deliver_OR_watch');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(e => {
